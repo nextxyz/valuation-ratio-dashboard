@@ -1,4 +1,6 @@
 // 탭 3: 관리자 모니터링 (방문자 IP·조회 쿼리)
+// 모듈로 로드한다(index.html의 type="module"). 일반 스크립트로 로드하면 최상위 함수가 전역이 되어
+// main.js의 같은 이름 함수(renderTable 등)를 덮어쓴다.
 // 조회어와 User-Agent는 방문자가 마음대로 보낼 수 있는 값이다. 관리자 화면에서 스크립트로
 // 실행되지 않도록 innerHTML을 쓰지 않고 textContent로만 넣는다.
 
