@@ -582,3 +582,18 @@ td.neg {
 .verdict-bot {
   color: var(--text-muted);
 }
+
+.unban-btn {
+  padding: 2px 10px;
+  font-size: 12px;
+  font-family: inherit;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.unban-btn:hover {
+  background: var(--surface-alt);
+}

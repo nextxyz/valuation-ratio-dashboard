@@ -159,6 +159,18 @@
         </section>
 
         <section class="table-section">
+          <h2>조회 제한</h2>
+          <p id="admin-upstream" class="status"></p>
+          <div class="table-wrap">
+            <table id="admin-bans" class="admin-table"></table>
+          </div>
+          <p class="table-footnote">
+            1분에 20종목을 넘으면 10분, 새 종목이 1시간에 60개를 넘으면 1시간, 하루에 150개를 넘으면 24시간 정지합니다.
+            새 종목은 캐시에 없어 Yahoo나 OpenDART를 호출한 종목입니다. 관리자로 로그인한 브라우저는 제한하지 않습니다.
+          </p>
+        </section>
+
+        <section class="table-section">
           <h2>접속·조회 로그 <span class="unit-note">최근 500건, 한국 시각</span></h2>
           <div class="table-wrap">
             <table id="admin-events" class="admin-table"></table>

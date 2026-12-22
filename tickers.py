@@ -11,6 +11,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import db
+import upstream
 
 LISTING_TTL = timedelta(days=7)
 # 목록 구성(받아오는 소스)이 바뀌면 1 증가 -> TTL과 무관하게 다음 조회 때 다시 받는다.
@@ -106,7 +107,8 @@ def _guess_suffix(code):
     for suffix in (".KS", ".KQ"):
         ticker = f"{code}{suffix}"
         try:
-            hist = yf.Ticker(ticker).history(period="1mo")
+            with upstream.yahoo(ticker):
+                hist = yf.Ticker(ticker).history(period="1mo")
         except Exception:
             continue
         if hist is None or hist.empty:

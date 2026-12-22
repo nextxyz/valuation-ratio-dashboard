@@ -106,6 +106,8 @@ def _log_request(resp):
     /api/financials는 화면에서 /api/ratios와 항상 같은 종목으로 함께 불리므로
     남기지 않는다(조회 한 번이 두 줄이 되는 것을 막는다).
     """
+    if g.get("skip_log"):
+        return resp
     if request.endpoint == "index":
         _log("page", g.get("visitor"), status=resp.status_code)
     elif request.endpoint == "api_ratios":
@@ -193,8 +195,12 @@ def _password():
     return os.environ.get("ADMIN_PASSWORD", "")
 
 
-def _client_key():
-    """로그인 실패를 세는 단위. IPv6는 한 사람이 /64를 통째로 쓰므로 그 단위로 묶는다."""
+def is_admin():
+    return bool(_password() and session.get("admin"))
+
+
+def client_key():
+    """로그인 실패와 조회 횟수를 세는 단위. IPv6는 한 사람이 /64를 통째로 쓰므로 그 단위로 묶는다."""
     ip = client_ip()
     if ":" in ip:
         return str(ipaddress.ip_network(f"{ip}/64", strict=False))
@@ -226,7 +232,7 @@ def login():
         given.encode("utf-8", "surrogatepass"), _password().encode("utf-8", "surrogatepass")
     )
 
-    key, now = _client_key(), time.monotonic()
+    key, now = client_key(), time.monotonic()
     with _failures_lock:
         failures = _recent_failures(key, now)
         if len(failures) >= MAX_LOGIN_FAILURES:
@@ -251,7 +257,7 @@ def logout():
 @bp.get("/api/admin/activity")
 def activity():
     """최근 days일(KST 자정 기준, 1이면 오늘)의 방문자와 조회 로그."""
-    if not _password() or not session.get("admin"):
+    if not is_admin():
         return jsonify({"error": "로그인이 필요합니다."}), 401
 
     days = min(max(request.args.get("days", 1, type=int), 1), RETENTION_DAYS)

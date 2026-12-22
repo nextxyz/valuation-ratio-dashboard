@@ -41,6 +41,7 @@ import requests
 import yfinance as yf
 
 import db
+import upstream
 
 BASE_URL = "https://opendart.fss.or.kr/api"
 CHECK_TTL = timedelta(hours=24)  # 새 보고서 확인(list.json) 주기
@@ -129,6 +130,7 @@ def _api_key():
 
 def _call(endpoint, **params):
     """JSON API 호출. 데이터 없음(013)은 None, 그 외 오류는 DartError."""
+    upstream.spend_dart()
     r = requests.get(f"{BASE_URL}/{endpoint}", params={"crtfc_key": _api_key(), **params}, timeout=TIMEOUT)
     r.raise_for_status()
     d = r.json()
@@ -137,6 +139,8 @@ def _call(endpoint, **params):
         return d
     if status == "013":
         return None
+    if status == "020":  # 요청 제한 초과
+        upstream.dart_exhausted()
     raise DartError(f"OpenDART 오류 {status}: {d.get('message')}")
 
 
@@ -152,6 +156,7 @@ def _older_than(iso, ttl):
 
 
 def _refresh_corp_codes():
+    upstream.spend_dart()
     r = requests.get(f"{BASE_URL}/corpCode.xml", params={"crtfc_key": _api_key()}, timeout=60)
     r.raise_for_status()
     try:
@@ -415,7 +420,9 @@ def sync(corp_code, ticker, force=False):
     if not force and not _older_than(db.get_kv(check_key), CHECK_TTL):
         return "cache"
 
-    needed = _needed(_list_reports(corp_code))
+    reports = _list_reports(corp_code)
+    upstream.note_fetch(ticker)
+    needed = _needed(reports)
     if not needed:
         raise DartError("OpenDART에 정기보고서가 없습니다.")
 
@@ -433,10 +440,15 @@ def sync(corp_code, ticker, force=False):
             todo.append(rep)
 
     if todo:
+        # 주가 없이 저장한 보고서는 다시 받지 않아 PER 등이 계속 비게 된다. Yahoo가 멈춘 동안에는 받지 않는다.
+        upstream.check_yahoo()
         with ThreadPoolExecutor(max_workers=WORKERS) as ex:
             results = list(ex.map(lambda r: _fetch_report(corp_code, r), todo))
         try:
-            prices = _prices_at(ticker, [rep["period_end"] for rep in todo])
+            with upstream.yahoo(ticker):
+                prices = _prices_at(ticker, [rep["period_end"] for rep in todo])
+        except upstream.UpstreamPaused:
+            raise
         except Exception:
             prices = {}
         now_iso = _now().isoformat()

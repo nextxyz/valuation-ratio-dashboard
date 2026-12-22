@@ -29,6 +29,7 @@ function showLogin(message) {
   adminContent.hidden = true;
   document.getElementById("admin-visitors").replaceChildren();
   document.getElementById("admin-events").replaceChildren();
+  document.getElementById("admin-bans").replaceChildren();
   adminLogin.hidden = false;
   setAdminStatus(message || "", Boolean(message));
   adminPassword.focus();
@@ -38,13 +39,17 @@ async function loadActivity() {
   const id = ++adminRequest;
   if (!adminData) setAdminStatus("불러오는 중...", false);
   try {
-    const res = await fetch(`/api/admin/activity?days=${adminDays}`);
+    const [res, limitsRes] = await Promise.all([
+      fetch(`/api/admin/activity?days=${adminDays}`),
+      fetch("/api/admin/limits"),
+    ]);
     if (id !== adminRequest) return;
     if (res.status === 401) return showLogin(adminData ? "로그인이 만료되었습니다." : "");
-    if (!res.ok) throw new Error();
-    const data = await res.json();
+    if (!res.ok || !limitsRes.ok) throw new Error();
+    const [data, limits] = await Promise.all([res.json(), limitsRes.json()]);
     if (id !== adminRequest) return;
     adminData = data;
+    renderLimits(limits);
     adminLogin.hidden = true;
     adminContent.hidden = false;
     setAdminStatus("", false);
@@ -152,10 +157,60 @@ function renderActivity() {
       cell(e.ip),
       cell(KIND_LABELS[e.kind] || e.kind),
       cell(e.query || "-", { className: "wrap" }),
-      cell(e.status < 400 ? "성공" : `실패 (${e.status})`, { className: e.status < 400 ? "" : "neg" }),
+      cell(e.status < 400 ? "성공" : e.status === 429 ? "조회 제한" : `실패 (${e.status})`, { className: e.status < 400 ? "" : "neg" }),
     ]),
     "이 기간에 기록된 로그가 없습니다."
   );
+}
+
+function renderLimits({ dart_calls, dart_cap, yahoo_pause_left, bans }) {
+  const yahoo = yahoo_pause_left
+    ? `요청 제한으로 멈춤 (${Math.ceil(yahoo_pause_left / 60)}분 남음)`
+    : "정상";
+  document.getElementById("admin-upstream").textContent =
+    `OpenDART 오늘 ${dart_calls.toLocaleString()} / ${dart_cap.toLocaleString()}회 · Yahoo Finance ${yahoo}`;
+
+  renderTable(
+    "admin-bans",
+    ["상태", "IP", "사유", "정지 시각", "풀리는 시각", ""],
+    bans.map((b) => {
+      const action = cell("");
+      if (b.active) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "unban-btn";
+        btn.textContent = "해제";
+        btn.setAttribute("aria-label", `${b.key} 정지 해제`);
+        btn.addEventListener("click", () => unban(b.key, btn));
+        action.append(btn);
+      }
+      return [
+        cell(b.active ? "정지 중" : "종료", { className: b.active ? "neg" : "verdict-bot" }),
+        cell(b.key),
+        cell(b.reason),
+        cell(fmtKst(b.created_at)),
+        cell(fmtKst(b.until)),
+        action,
+      ];
+    }),
+    "정지된 IP가 없습니다."
+  );
+}
+
+async function unban(key, btn) {
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/admin/unban", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key }),
+    });
+    if (!res.ok && res.status !== 401) throw new Error();
+    loadActivity();
+  } catch {
+    btn.disabled = false;
+    setAdminStatus("정지를 해제하지 못했습니다. 다시 시도하세요.", true);
+  }
 }
 
 // ---------- 이벤트 ----------

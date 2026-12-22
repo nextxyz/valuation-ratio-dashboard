@@ -19,6 +19,7 @@ import pandas as pd
 import yfinance as yf
 
 import tickers
+import upstream
 
 MAX_TICKERS = 8  # 카테고리 색상 슬롯 수와 동일
 _CACHE_TTL = timedelta(minutes=10)
@@ -65,7 +66,8 @@ def fetch_close(yf_ticker, start, end, need_name=True):
 
     t = yf.Ticker(yf_ticker)
     # yfinance의 end는 exclusive -> to 당일을 포함시키려면 하루 더한다.
-    hist = t.history(start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(), auto_adjust=True)
+    with upstream.yahoo(yf_ticker):
+        hist = t.history(start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(), auto_adjust=True)
 
     if hist is None or hist.empty or "Close" not in hist:
         series = pd.Series(dtype="float64")
@@ -76,7 +78,8 @@ def fetch_close(yf_ticker, start, end, need_name=True):
     name = None
     if need_name and not series.empty:
         try:
-            info = t.get_info()
+            with upstream.yahoo(yf_ticker):
+                info = t.get_info()
             name = info.get("shortName") or info.get("longName")
         except Exception:
             pass

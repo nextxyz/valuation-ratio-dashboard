@@ -159,6 +159,18 @@ def init_db():
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_access_log_ts ON access_log(ts)")
+        # 조회 제한(limits.py)으로 정지된 IP. key는 IPv4 주소 또는 IPv6 /64 대역.
+        # 끝난 정지도 기준을 조정할 때 참고하도록 남겨 둔다. 시각은 모두 UTC ISO(초 단위).
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ip_bans (
+                id INTEGER PRIMARY KEY,
+                key TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                until TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_ip_bans_key ON ip_bans(key, until)")
         conn.commit()
     finally:
         conn.close()
@@ -259,6 +271,31 @@ def get_or_create_kv(key, default):
         conn.execute("INSERT OR IGNORE INTO kv_meta (key, value) VALUES (?, ?)", (key, default))
         conn.commit()
         return conn.execute("SELECT value FROM kv_meta WHERE key = ?", (key,)).fetchone()["value"]
+    finally:
+        conn.close()
+
+
+def bump_counter(key, cap):
+    """key의 숫자를 1 올린다. 이미 cap에 닿았으면 올리지 않고 False."""
+    conn = get_connection()
+    try:
+        cur = conn.execute(
+            "INSERT INTO kv_meta (key, value) VALUES (?, '1') "
+            "ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT) "
+            "WHERE CAST(value AS INTEGER) < ?",
+            (key, cap),
+        )
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def delete_old_counters(prefix, current_key):
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM kv_meta WHERE key LIKE ? AND key < ?", (prefix + "%", current_key))
+        conn.commit()
     finally:
         conn.close()
 
@@ -527,6 +564,56 @@ def prune_access_log(before):
     conn = get_connection()
     try:
         conn.execute("DELETE FROM access_log WHERE ts < ?", (before,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def active_ban_until(key, now):
+    """key가 지금 정지 중이면 풀리는 시각, 아니면 None."""
+    conn = get_connection()
+    try:
+        return conn.execute(
+            "SELECT MAX(until) AS until FROM ip_bans WHERE key = ? AND until > ?", (key, now)
+        ).fetchone()["until"]
+    finally:
+        conn.close()
+
+
+def add_ban(key, reason, created_at, until):
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO ip_bans (key, reason, created_at, until) VALUES (?, ?, ?, ?)",
+            (key, reason, created_at, until),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def end_ban(key, now):
+    conn = get_connection()
+    try:
+        conn.execute("UPDATE ip_bans SET until = ? WHERE key = ? AND until > ?", (now, key, now))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def list_bans(limit):
+    conn = get_connection()
+    try:
+        rows = conn.execute("SELECT * FROM ip_bans ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def prune_bans(before):
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM ip_bans WHERE until < ?", (before,))
         conn.commit()
     finally:
         conn.close()

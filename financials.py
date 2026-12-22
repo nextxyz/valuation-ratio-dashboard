@@ -33,6 +33,7 @@ import yfinance as yf
 
 import dart
 import db
+import upstream
 
 _KR_TICKER_RE = re.compile(r"^([0-9A-Z]{6})\.(KS|KQ)$")
 
@@ -348,7 +349,8 @@ def get_financials(ticker_symbol, force_refresh=False):
     source = "cache"
     if need_annual or need_quarterly:
         try:
-            currency = _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now.isoformat())
+            with upstream.yahoo(ticker_symbol):
+                currency = _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now.isoformat())
             if need_annual:
                 meta["annual_at"] = now.isoformat()
             if need_quarterly:

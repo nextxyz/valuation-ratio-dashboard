@@ -26,6 +26,7 @@ import pandas as pd
 import yfinance as yf
 
 import db
+import upstream
 
 ANNUAL_TTL = timedelta(days=30)
 TTM_TTL = timedelta(hours=24)
@@ -368,7 +369,8 @@ def _parse_ts(s):
 def _fetch_company_name(t):
     """Yahoo Finance에서 회사명(longName/shortName)을 가져온다. 실패하면 None."""
     try:
-        info = t.info
+        with upstream.yahoo(t.ticker):
+            info = t.info
     except Exception:
         return None
     if not info:
@@ -407,7 +409,8 @@ def get_ratio_history(ticker_symbol, years=3, force_refresh=False):
                 # 기본값(True)은 배당까지 소급 차감해서 과거 주가가 실제보다 낮게 나오고
                 # (고배당주는 -20%대), 그 결과 PER 등이 과거일수록 싸게 보이는 가짜 추세가 생긴다.
                 # Yahoo의 주식수도 분할 기준으로 재작성되므로 이 조합이 정합적이다.
-                hist = t.history(period=f"{years + 2}y", auto_adjust=False)
+                with upstream.yahoo(ticker_symbol):
+                    hist = t.history(period=f"{years + 2}y", auto_adjust=False)
                 if hist.empty:
                     raise ValueError(f"'{ticker_symbol}' 가격 데이터를 가져올 수 없습니다. 티커를 확인하세요.")
 

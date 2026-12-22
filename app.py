@@ -7,6 +7,7 @@ from flask import Flask, g, jsonify, make_response, render_template, request, ur
 
 import db
 import financials
+import limits
 import monitor
 import prices
 import tickers
@@ -15,6 +16,7 @@ from ratios import METRICS, get_ratio_history
 
 app = Flask(__name__)
 monitor.init_app(app)  # .env는 위 financials -> dart import에서 이미 읽혔다
+limits.init_app(app)
 
 VISITOR_COOKIE_MAX_AGE = 60 * 60 * 24 * 730  # 2년
 
