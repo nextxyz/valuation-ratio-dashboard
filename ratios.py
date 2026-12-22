@@ -309,6 +309,9 @@ def _yoy_eps_growth_pct(df, tolerance_days=45):
 def _derive_ratios(rows):
     """raw 스냅샷 목록(dict, date 포함) -> 비율까지 계산된 DataFrame."""
     df = pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
+    # 모든 행이 None인 열은 object 타입이 되어 np.sqrt 등에서 TypeError가 난다. Yahoo가 EPS 항목을
+    # 아예 주지 않는 종목이 실제로 그렇다. 숫자 타입으로 맞춰 None을 NaN으로 다룬다.
+    df[db.RAW_COLUMNS] = df[db.RAW_COLUMNS].astype(float)
 
     # EPS는 회사가 공시한 희석EPS를 우선 사용한다. 순이익/기말주식수로 직접 계산하면
     # 우선주가 있는 종목(삼성전자 등)에서 분자는 전사 순이익, 분모는 보통주만이 되어
