@@ -221,6 +221,16 @@ main {
   color: var(--danger);
 }
 
+.notice {
+  margin: 0 0 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-alt);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
 .company-name {
   margin: 0 0 4px;
   font-size: 20px;

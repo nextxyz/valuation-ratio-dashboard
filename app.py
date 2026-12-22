@@ -96,7 +96,7 @@ def api_ratios(ticker):
         return jsonify({"error": str(e)}), 400
 
     try:
-        df, cache_info, company_name = get_ratio_history(yf_ticker, years=3)
+        df, cache_info, company_name, price_note = get_ratio_history(yf_ticker, years=3)
     except Exception as e:
         return jsonify({"error": str(e)}), 400
 
@@ -112,6 +112,7 @@ def api_ratios(ticker):
         "dates": [d.strftime("%Y-%m-%d") for d in df["date"]],
         "metrics": {m: [_clean(v) for v in df[m]] for m in METRICS},
         "cache_info": cache_info,
+        "notice": price_note,
     }
     return jsonify(payload)
 

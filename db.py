@@ -61,10 +61,11 @@ def init_db():
                 annual_fetched_at TEXT,
                 ttm_fetched_at TEXT,
                 company_name TEXT,
-                schema_version INTEGER
+                schema_version INTEGER,
+                price_note TEXT
             )
         """)
-        for col, coltype in [("company_name", "TEXT"), ("schema_version", "INTEGER")]:
+        for col, coltype in [("company_name", "TEXT"), ("schema_version", "INTEGER"), ("price_note", "TEXT")]:
             try:
                 conn.execute(f"ALTER TABLE ticker_meta ADD COLUMN {col} {coltype}")
                 conn.commit()
@@ -180,11 +181,12 @@ def get_meta(ticker):
     conn = get_connection()
     try:
         row = conn.execute(
-            "SELECT annual_fetched_at, ttm_fetched_at, company_name, schema_version FROM ticker_meta WHERE ticker = ?",
+            "SELECT * FROM ticker_meta WHERE ticker = ?",
             (ticker,),
         ).fetchone()
         if not row:
-            return {"annual_fetched_at": None, "ttm_fetched_at": None, "company_name": None, "schema_version": 0}
+            return {"annual_fetched_at": None, "ttm_fetched_at": None, "company_name": None, "schema_version": 0,
+                    "price_note": None}
         d = dict(row)
         d["schema_version"] = d["schema_version"] or 0  # 예전 DB(컬럼 추가 전)는 0으로 취급 -> 항상 최신 스키마보다 낮음
         return d
@@ -192,28 +194,32 @@ def get_meta(ticker):
         conn.close()
 
 
-def touch_meta(ticker, annual_fetched_at=None, ttm_fetched_at=None, company_name=None, schema_version=None):
+def touch_meta(ticker, annual_fetched_at=None, ttm_fetched_at=None, company_name=None, schema_version=None,
+               price_note=None):
+    """None으로 둔 항목은 기존 값을 유지한다. price_note는 basis.price_note()의 결과(""는 '문제없음')."""
     conn = get_connection()
     try:
         existing = conn.execute(
-            "SELECT annual_fetched_at, ttm_fetched_at, company_name, schema_version FROM ticker_meta WHERE ticker = ?",
+            "SELECT * FROM ticker_meta WHERE ticker = ?",
             (ticker,),
         ).fetchone()
         new_annual = annual_fetched_at if annual_fetched_at is not None else (existing["annual_fetched_at"] if existing else None)
         new_ttm = ttm_fetched_at if ttm_fetched_at is not None else (existing["ttm_fetched_at"] if existing else None)
         new_name = company_name if company_name is not None else (existing["company_name"] if existing else None)
         new_schema = schema_version if schema_version is not None else (existing["schema_version"] if existing else None)
+        new_note = price_note if price_note is not None else (existing["price_note"] if existing else None)
         conn.execute(
             """
-            INSERT INTO ticker_meta (ticker, annual_fetched_at, ttm_fetched_at, company_name, schema_version)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO ticker_meta (ticker, annual_fetched_at, ttm_fetched_at, company_name, schema_version, price_note)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(ticker) DO UPDATE SET
                 annual_fetched_at = excluded.annual_fetched_at,
                 ttm_fetched_at = excluded.ttm_fetched_at,
                 company_name = excluded.company_name,
-                schema_version = excluded.schema_version
+                schema_version = excluded.schema_version,
+                price_note = excluded.price_note
             """,
-            (ticker, new_annual, new_ttm, new_name, new_schema),
+            (ticker, new_annual, new_ttm, new_name, new_schema, new_note),
         )
         conn.commit()
     finally:

@@ -54,7 +54,8 @@ QUARTERS = 5
 TIMEOUT = 15
 WORKERS = 6
 # 저장하는 원본 수치의 종류나 의미가 바뀌면 올린다. 버전이 낮은 보고서는 다시 받는다.
-DATA_VERSION = 1
+#   v2: 2018년 무렵까지의 ifrs_ 계정 코드 인식, 보고서 통화(currency) 추가
+DATA_VERSION = 2
 
 REPRT_CODE = {"q1": "11013", "h1": "11012", "q3": "11014", "annual": "11011"}
 QUARTER_NO = {"q1": 1, "h1": 2, "q3": 3, "annual": 4}
@@ -128,12 +129,27 @@ def _api_key():
     return key
 
 
+def _get(path, timeout, **params):
+    """OpenDART HTTP 호출. requests의 오류 메시지에는 인증키가 든 URL이 들어 있고 오류 문구는 방문자
+    화면까지 가므로, 그대로 내보내지 않고 DartError로 바꾼다."""
+    params = {"crtfc_key": _api_key(), **params}
+    upstream.spend_dart()
+    try:
+        r = requests.get(f"{BASE_URL}/{path}", params=params, timeout=timeout)
+        r.raise_for_status()
+        return r
+    except requests.RequestException as e:
+        status = getattr(e.response, "status_code", None)
+        detail = f"HTTP {status}" if status else type(e).__name__
+    raise DartError(f"OpenDART에 연결하지 못했습니다({detail}). 잠시 뒤 다시 시도해 주세요.")
+
+
 def _call(endpoint, **params):
     """JSON API 호출. 데이터 없음(013)은 None, 그 외 오류는 DartError."""
-    upstream.spend_dart()
-    r = requests.get(f"{BASE_URL}/{endpoint}", params={"crtfc_key": _api_key(), **params}, timeout=TIMEOUT)
-    r.raise_for_status()
-    d = r.json()
+    try:
+        d = _get(endpoint, TIMEOUT, **params).json()
+    except ValueError:
+        raise DartError("OpenDART 응답을 읽지 못했습니다. 잠시 뒤 다시 시도해 주세요.") from None
     status = d.get("status")
     if status == "000":
         return d
@@ -156,9 +172,7 @@ def _older_than(iso, ttl):
 
 
 def _refresh_corp_codes():
-    upstream.spend_dart()
-    r = requests.get(f"{BASE_URL}/corpCode.xml", params={"crtfc_key": _api_key()}, timeout=60)
-    r.raise_for_status()
+    r = _get("corpCode.xml", 60)
     try:
         zf = zipfile.ZipFile(io.BytesIO(r.content))
     except zipfile.BadZipFile:
@@ -266,6 +280,11 @@ def _num(s):
         return None
 
 
+def _account_id(it):
+    # 2018년 무렵까지의 보고서는 같은 계정을 ifrs-full_ 대신 ifrs_ 접두사로 준다
+    return re.sub(r"^ifrs_", "ifrs-full_", it.get("account_id") or "")
+
+
 def _pick(items, key):
     """ACCOUNTS[key]에 해당하는 계정 한 줄. account_id 우선, 없으면 계정명."""
     sj, ids, names = ACCOUNTS[key]
@@ -274,7 +293,7 @@ def _pick(items, key):
     for aid in ids:
         for s in sjs:
             for it in rows:
-                if it.get("account_id") == aid and it.get("sj_div") == s:
+                if _account_id(it) == aid and it.get("sj_div") == s:
                     return it
     for nm in names:
         for it in rows:
@@ -369,6 +388,7 @@ def _fetch_report(corp_code, rep):
             if d and d.get("list"):
                 data = _extract(d["list"], rep["kind"])
                 data["fs_div"] = fs_div
+                data["currency"] = d["list"][0].get("currency") or "KRW"
                 data["fin"] = True
                 data["shares"] = _shares(corp_code, bsns_year, reprt_code)
                 return data
@@ -395,7 +415,7 @@ def _prices_at(ticker, dates):
     t = yf.Ticker(ticker)
     start = (pd.Timestamp(min(dates)) - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
     end = (pd.Timestamp(max(dates)) + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
-    hist = t.history(start=start, end=end, auto_adjust=False)
+    hist = upstream.history(t, start=start, end=end, auto_adjust=False)
     if hist.empty:
         return {}
     closes = _naive_index(hist["Close"])
@@ -417,7 +437,9 @@ def _prices_at(ticker, dates):
 def sync(corp_code, ticker, force=False):
     """필요하면 OpenDART에서 새 보고서를 받아 캐시를 갱신한다. 반환: "cache" | "fetched"."""
     check_key = f"dart_checked:{corp_code}"
-    if not force and not _older_than(db.get_kv(check_key), CHECK_TTL):
+    cached = {r["period_end"]: r for r in db.fetch_dart_reports(corp_code)}
+    outdated = any(r["status"] == "ok" and json.loads(r["data"]).get("v") != DATA_VERSION for r in cached.values())
+    if not force and not outdated and not _older_than(db.get_kv(check_key), CHECK_TTL):
         return "cache"
 
     reports = _list_reports(corp_code)
@@ -426,7 +448,6 @@ def sync(corp_code, ticker, force=False):
     if not needed:
         raise DartError("OpenDART에 정기보고서가 없습니다.")
 
-    cached = {r["period_end"]: r for r in db.fetch_dart_reports(corp_code)}
     todo = []
     for rep in needed:
         c = cached.get(rep["period_end"])
@@ -455,6 +476,8 @@ def sync(corp_code, ticker, force=False):
         rows = []
         for rep, data in zip(todo, results):
             data["price"] = prices.get(rep["period_end"])
+            if data["price"] is None and rep["period_end"] in cached:  # 주가를 못 받았으면 전에 받아 둔 값
+                data["price"] = json.loads(cached[rep["period_end"]]["data"] or "{}").get("price")
             data["v"] = DATA_VERSION
             rows.append((rep["period_end"], rep["kind"], rep["fy"], rep["rcept_no"],
                          "ok" if data.pop("fin") else "nodata", json.dumps(data), now_iso))
@@ -483,9 +506,21 @@ def _add(*xs):
 
 
 def _build_rows(reports):
-    """캐시된 보고서 -> (연간 행 목록, 분기 행 목록). 각 행은 financials._ratios가 읽는 원본 dict."""
+    """캐시된 보고서 -> (연간 행 목록, 분기 행 목록, 통화). 각 행은 financials._ratios가 읽는 원본 dict.
+
+    공시 통화를 바꾼 회사(두산밥캣: 원 -> 달러)는 최근 보고서의 통화로 통일한다. 다른 통화의 보고서는
+    쓰지 않고, 뒤 연도 사업보고서의 전기·전전기 값으로 채울 수 있는 연도만 채운다.
+    """
     loaded = [{**json.loads(r["data"] or "{}"), "status": r["status"], "period_end": r["period_end"],
                "kind": r["kind"], "fy": r["fy"]} for r in reports]
+    currency = next((r.get("currency", "KRW") for r in reversed(loaded) if r["status"] == "ok"), "KRW")
+    for r in loaded:
+        if r["status"] == "ok" and r.get("currency", "KRW") != currency:
+            r["status"] = "other_currency"
+        # CAPEX 계정은 있는데 금액이 비어 있으면 그 기간에 취득이 없었던 것(0)이다. 계정 자체를 못 찾은
+        # 경우(None)는 모르는 것이므로 0으로 보지 않는다. 0으로 보면 FCF가 실제보다 커진다.
+        if r["status"] == "ok" and r["capex"] is not None and r["capex"]["cum"] is None:
+            r["capex"] = {**r["capex"], "cum": 0.0}
     annual_ok = {r["fy"]: r for r in loaded if r["kind"] == "annual" and r["status"] == "ok"}
 
     reps = []
@@ -519,7 +554,7 @@ def _build_rows(reports):
         row = base(r)
         for k in FLOW_KEYS:
             row[k] = _flow(r, k, "cum")
-        row["fcf"] = _sub(row["ocf"], row["capex"] or 0.0) if row["ocf"] is not None else None
+        row["fcf"] = _sub(row["ocf"], row["capex"])
         row["ni_ttm"], row["div_ttm"] = row["net_income"], row["div_paid"]
         annual_rows.append(row)
 
@@ -534,7 +569,7 @@ def _build_rows(reports):
             cum = _flow(r, k, "cum")
             direct = _flow(r, k, "q")
             row[k] = direct if direct is not None else (cum if n == 1 else _sub(cum, _flow(prev, k, "cum")))
-        row["fcf"] = _sub(row["ocf"], row["capex"] or 0.0) if row["ocf"] is not None else None
+        row["fcf"] = _sub(row["ocf"], row["capex"])
 
         # TTM = 이번 누적 + 직전 연도 연간 - 전년 동기 누적 (4분기는 연간 그대로)
         def ttm(k):
@@ -549,7 +584,7 @@ def _build_rows(reports):
         row["ni_ttm"], row["div_ttm"] = ttm("net_income"), ttm("div_paid")
         quarter_rows.append(row)
 
-    return annual_rows, quarter_rows[-QUARTERS:]
+    return annual_rows, quarter_rows[-QUARTERS:], currency
 
 
 def _from_later_annual(r, annual_ok):
@@ -570,7 +605,7 @@ def _from_later_annual(r, annual_ok):
 
 
 def get_tables(stock_code, ticker, force=False):
-    """반환: (annual_rows, quarter_rows, source, fs_div). 상장사가 아니면 DartError."""
+    """반환: (annual_rows, quarter_rows, source, fs_div, currency). 상장사가 아니면 DartError."""
     corp_code = corp_code_for(stock_code)
     if corp_code is None:
         raise DartError(f"'{stock_code}'는 OpenDART에 등록된 상장사가 아닙니다(ETF 등은 재무제표 없음).")
@@ -581,8 +616,8 @@ def get_tables(stock_code, ticker, force=False):
             raise
         source = "cache(stale)"  # OpenDART 조회 실패 -> 캐시로 폴백
     reports = db.fetch_dart_reports(corp_code)
-    annual, quarterly = _build_rows(reports)
+    annual, quarterly, currency = _build_rows(reports)
     if not annual and not quarterly:
         raise DartError("OpenDART에서 재무제표 데이터를 찾지 못했습니다.")
     latest = next((json.loads(r["data"]) for r in reversed(reports) if r["status"] == "ok"), {})
-    return annual, quarterly, source, latest.get("fs_div")
+    return annual, quarterly, source, latest.get("fs_div"), currency

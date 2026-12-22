@@ -1,4 +1,4 @@
-"""사용자 입력(한글 종목명 / 6자리 코드 / 영문 티커)을 yfinance 티커로 변환.
+"""사용자 입력(한글 종목명 / 6자리 코드(영문 포함 가능) / 영문 티커)을 yfinance 티커로 변환.
 
 - KRX 상장 목록(코드·한글명·시장구분)은 FinanceDataReader로 받아 SQLite(db.stock_map)에 캐시한다.
   주식 목록(StockListing("KRX"))에는 ETF가 없으므로 ETF 목록(StockListing("ETF/KR"))도 함께 받는다.
@@ -18,7 +18,7 @@ LISTING_TTL = timedelta(days=7)
 LISTING_VERSION = "2"
 
 _HANGUL_RE = re.compile(r"[가-힣]")
-_CODE_RE = re.compile(r"^\d{6}$")
+_CODE_RE = re.compile(r"^\d[0-9A-Z]{5}$", re.I)  # 0105E0(ETF), 37550K(우선주)처럼 영문이 섞인 코드도 있다
 
 # FinanceDataReader의 Market 값 -> yfinance 접미사
 MARKET_SUFFIX = {
@@ -108,7 +108,7 @@ def _guess_suffix(code):
         ticker = f"{code}{suffix}"
         try:
             with upstream.yahoo(ticker):
-                hist = yf.Ticker(ticker).history(period="1mo")
+                hist = upstream.history(yf.Ticker(ticker), period="1mo")
         except Exception:
             continue
         if hist is None or hist.empty:
@@ -175,6 +175,7 @@ def resolve(query):
         return to_yf_ticker(m["code"], m["market"]), f"{m['name']} ({m['code']})"
 
     if _CODE_RE.match(q):
+        q = q.upper()
         ensure_listing()
         found = db.find_stock_by_code(q)
         if found:

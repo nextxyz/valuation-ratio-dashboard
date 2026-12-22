@@ -30,7 +30,9 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 import yfinance as yf
+from yfinance.exceptions import YFRateLimitError
 
+import basis
 import dart
 import db
 import upstream
@@ -40,7 +42,7 @@ _KR_TICKER_RE = re.compile(r"^([0-9A-Z]{6})\.(KS|KQ)$")
 ANNUAL_TTL = timedelta(days=30)
 QUARTERLY_TTL = timedelta(hours=24)
 QUARTERS = 5
-FIN_SCHEMA_VERSION = 1
+FIN_SCHEMA_VERSION = 2  # v2: 메타에 price_note(주가 기반 지표를 비울 이유) 추가
 
 ROWS = {
     "revenue": (["Total Revenue", "Operating Revenue"], "income"),
@@ -165,6 +167,7 @@ def _normalize(df):
 
 
 def _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now_iso):
+    """yfinance에서 받아 저장한다. 반환: (재무제표 통화, price_note). 종목 정보를 못 받으면 둘 다 None."""
     t = yf.Ticker(ticker_symbol)
     stmts = {}
     if need_annual:
@@ -188,7 +191,7 @@ def _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now_iso):
 
     # 배당 미조정 실제 주가 (ratios.py와 같은 이유: 과거 PER이 싸게 보이는 왜곡 방지)
     start = (min(all_dates) - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
-    hist = t.history(start=start, auto_adjust=False)
+    hist = upstream.history(t, start=start, auto_adjust=False)
     prices = hist["Close"] if not hist.empty else pd.Series(dtype=float)
     prices.index = [_to_naive(d) for d in prices.index]
 
@@ -200,24 +203,29 @@ def _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now_iso):
     for period, s in stmts.items():
         db.upsert_fin_snapshots(ticker_symbol, period, _raw_rows(s, prices, dividends), now_iso)
 
-    currency = None
     try:
         info = t.info or {}
-        currency = info.get("financialCurrency") or info.get("currency")
+    except YFRateLimitError:
+        raise
     except Exception:
-        pass
-    return currency
+        info = {}
+    if not info:
+        return None, None
+    currency = info.get("financialCurrency") or info.get("currency")
+    shares = [r["shares"] for r in db.fetch_fin_snapshots(ticker_symbol, "annual") if r["shares"]]
+    return currency, basis.price_note(info, shares[-1] if shares else None)
 
 
 # ---------- 원본 수치 -> 표 ----------
 
 
-def _ratios(r, ni_annual, div_paid_annual, roe_roa_ni):
+def _ratios(r, ni_annual, div_paid_annual, roe_roa_ni, price_usable):
     """r: 원본 행. ni_annual/div_paid_annual: PER·배당성향에 쓸 연간(또는 TTM) 값.
-    roe_roa_ni: ROE·ROA 분자(연간은 그대로, 분기는 x4 연환산)."""
+    roe_roa_ni: ROE·ROA 분자(연간은 그대로, 분기는 x4 연환산).
+    price_usable: False면 주가와 재무제표의 기준이 달라 시가총액을 쓰는 지표를 비운다(basis.py)."""
     price, shares, dps = r["price"], r["shares"], r["dps_ttm"]
     equity_pos = _pos(r["equity"])
-    market_cap = price * shares if not _nan(price) and not _nan(shares) else None
+    market_cap = price * shares if price_usable and not _nan(price) and not _nan(shares) else None
 
     # 적자면 PER·배당성향은 의미가 없으므로 비운다
     per = _div(market_cap, ni_annual) if _pos(ni_annual) else None
@@ -225,7 +233,7 @@ def _ratios(r, ni_annual, div_paid_annual, roe_roa_ni):
     if _pos(ni_annual):
         if not _nan(div_paid_annual):
             payout = abs(div_paid_annual) / ni_annual * 100
-        elif not _nan(dps) and not _nan(shares) and dps > 0:
+        elif price_usable and not _nan(dps) and not _nan(shares) and dps > 0:
             payout = dps * shares / ni_annual * 100
         elif dps == 0:
             payout = 0.0
@@ -257,19 +265,20 @@ def _ttm(rows, i, key):
     return float(sum(vals))
 
 
-def _annual_table(rows):
+def _annual_table(rows, price_usable):
     cols = []
     for r in rows:
-        cols.append({**{k: r[k] for k in AMOUNT_KEYS}, **_ratios(r, r["net_income"], r["div_paid"], r["net_income"])})
+        ratios = _ratios(r, r["net_income"], r["div_paid"], r["net_income"], price_usable)
+        cols.append({**{k: r[k] for k in AMOUNT_KEYS}, **ratios})
     labels = [f"{r['date'][:4]}.{r['date'][5:7]}" for r in rows]
     return cols, labels
 
 
-def _quarterly_table(rows):
+def _quarterly_table(rows, price_usable):
     cols = []
     for i, r in enumerate(rows):
         annualized = r["net_income"] * 4 if not _nan(r["net_income"]) else None
-        ratios = _ratios(r, _ttm(rows, i, "net_income"), _ttm(rows, i, "div_paid"), annualized)
+        ratios = _ratios(r, _ttm(rows, i, "net_income"), _ttm(rows, i, "div_paid"), annualized, price_usable)
         cols.append({**{k: r[k] for k in AMOUNT_KEYS}, **ratios})
     labels = []
     for r in rows:
@@ -305,30 +314,33 @@ def _expired(meta, field, ttl, now):
     return at is None or now - datetime.fromisoformat(at) > ttl
 
 
-def _dart_table(rows, labels, quarterly):
+def _dart_table(rows, labels, quarterly, price_usable):
     cols = []
     for r in rows:
         roe_roa_ni = r["net_income"] * 4 if quarterly and not _nan(r["net_income"]) else r["net_income"]
-        ratios = _ratios(r, r["ni_ttm"], r["div_ttm"], roe_roa_ni)
+        ratios = _ratios(r, r["ni_ttm"], r["div_ttm"], roe_roa_ni, price_usable)
         # 배당수익률 = (연간 또는 TTM) 배당금 지급액 / 기말 시가총액
-        market_cap = r["price"] * r["shares"] if not _nan(r["price"]) and not _nan(r["shares"]) else None
+        known = price_usable and not _nan(r["price"]) and not _nan(r["shares"])
+        market_cap = r["price"] * r["shares"] if known else None
         ratios["div_yield"] = _div(r["div_ttm"], _pos(market_cap), 100)
         cols.append({**{k: r[k] for k in AMOUNT_KEYS}, **ratios})
     return _table(cols, labels)
 
 
 def _get_dart_financials(stock_code, ticker_symbol, force_refresh):
-    annual, quarterly, source, fs_div = dart.get_tables(stock_code, ticker_symbol, force=force_refresh)
+    annual, quarterly, source, fs_div, currency = dart.get_tables(stock_code, ticker_symbol, force=force_refresh)
     a_labels = [f"{r['date'][:4]}.{r['date'][5:7]}" for r in annual]
     q_labels = [f"{r['date'][:4]}.{(int(r['date'][5:7]) - 1) // 3 + 1}Q" for r in quarterly]
     # 예전 yfinance 방식으로 쌓아둔 이 종목의 재무제표 행은 더 이상 쓰지 않으므로 정리
     db.delete_fin_snapshots(ticker_symbol)
+    notice = basis.currency_note("KRW", currency)  # 두산밥캣처럼 달러로 공시하는 회사가 있다
     payload = {
-        "currency": "KRW",
+        "currency": currency,
+        "notice": notice or None,
         "data_source": "OpenDART " + ("연결" if fs_div == "CFS" else "별도"),
         "metrics": [{"key": k, "label": label, "kind": kind} for k, label, kind in METRIC_ROWS],
-        "annual": _dart_table(annual, a_labels, quarterly=False),
-        "quarterly": _dart_table(quarterly, q_labels, quarterly=True),
+        "annual": _dart_table(annual, a_labels, quarterly=False, price_usable=not notice),
+        "quarterly": _dart_table(quarterly, q_labels, quarterly=True, price_usable=not notice),
     }
     return payload, source
 
@@ -350,12 +362,13 @@ def get_financials(ticker_symbol, force_refresh=False):
     if need_annual or need_quarterly:
         try:
             with upstream.yahoo(ticker_symbol):
-                currency = _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now.isoformat())
+                currency, price_note = _fetch_and_store(ticker_symbol, need_annual, need_quarterly, now.isoformat())
             if need_annual:
                 meta["annual_at"] = now.isoformat()
             if need_quarterly:
                 meta["quarterly_at"] = now.isoformat()
             meta["currency"] = currency or meta.get("currency")
+            meta["price_note"] = price_note if price_note is not None else meta.get("price_note")
             meta["version"] = FIN_SCHEMA_VERSION
             db.set_kv(_meta_key(ticker_symbol), json.dumps(meta))
             source = "fetched"
@@ -364,11 +377,13 @@ def get_financials(ticker_symbol, force_refresh=False):
                 raise
             source = "cache(stale)"  # Yahoo 조회 실패 -> 쌓여 있는 값으로 폴백
 
-    annual = _table(*_annual_table(db.fetch_fin_snapshots(ticker_symbol, "annual")))
-    quarterly = _table(*_quarterly_table(db.fetch_fin_snapshots(ticker_symbol, "quarterly")))
+    notice = meta.get("price_note")
+    annual = _table(*_annual_table(db.fetch_fin_snapshots(ticker_symbol, "annual"), not notice))
+    quarterly = _table(*_quarterly_table(db.fetch_fin_snapshots(ticker_symbol, "quarterly"), not notice))
 
     payload = {
         "currency": meta.get("currency"),
+        "notice": notice or None,
         "data_source": "Yahoo Finance",
         "metrics": [{"key": k, "label": label, "kind": kind} for k, label, kind in METRIC_ROWS],
         "annual": annual,

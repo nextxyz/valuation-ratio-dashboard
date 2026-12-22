@@ -25,6 +25,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
+import basis
 import db
 import upstream
 
@@ -56,6 +57,10 @@ METRICS = [
     "PER", "PBR", "PSR", "PEG", "EV_EBITDA", "DividendYield", "FCFYield",
     "ROE", "ROIC", "OperatingMargin", "DebtEquity", "MagicFormula", "GrahamNumber",
 ]
+
+
+# 주가와 재무제표를 함께 쓰는 지표. 둘의 기준이 다른 종목(basis.py)에서는 비운다.
+PRICE_METRICS = ["PER", "PBR", "PSR", "PEG", "EV_EBITDA", "FCFYield", "MagicFormula", "GrahamNumber"]
 
 
 def _get_row(df, key):
@@ -191,6 +196,9 @@ def _ttm_snapshots(q_income, q_balance, q_cashflow, prices, dividends, skip_date
         date = window[-1]
         if date.strftime("%Y-%m-%d") in skip_dates:
             continue
+        # Yahoo에 중간 분기가 빠져 있으면 4개를 더해도 12개월이 아니다(연속이면 첫~끝 분기말이 약 273일)
+        if not 250 <= (date - window[0]).days <= 300:
+            continue
 
         def ttm_sum(row, window=window):
             if row is None:
@@ -307,8 +315,11 @@ def _yoy_eps_growth_pct(df, tolerance_days=45):
     return pd.Series(growth, index=df.index)
 
 
-def _derive_ratios(rows):
-    """raw 스냅샷 목록(dict, date 포함) -> 비율까지 계산된 DataFrame."""
+def _derive_ratios(rows, price_usable=True):
+    """raw 스냅샷 목록(dict, date 포함) -> 비율까지 계산된 DataFrame.
+
+    price_usable=False면 주가와 재무제표를 함께 쓰는 지표(PRICE_METRICS)를 비운다.
+    """
     df = pd.DataFrame(rows).sort_values("date").reset_index(drop=True)
     # 모든 행이 None인 열은 object 타입이 되어 np.sqrt 등에서 TypeError가 난다. Yahoo가 EPS 항목을
     # 아예 주지 않는 종목이 실제로 그렇다. 숫자 타입으로 맞춰 None을 NaN으로 다룬다.
@@ -330,10 +341,11 @@ def _derive_ratios(rows):
     # 예: EBIT +60 / EV -200 -> 이익수익률 -30% 로, 극단적 저평가 기업이 최악처럼 보인다.
     ev_pos = df["ev"].where(df["ev"] > 0)
 
-    df["PER"] = df["market_cap"] / df["net_income"]
+    # 적자면 PER·EV/EBITDA는 음수가 되어 '아주 싼 기업'처럼 보이므로 비운다
+    df["PER"] = df["market_cap"] / df["net_income"].where(df["net_income"] > 0)
     df["PBR"] = df["market_cap"] / equity_pos
     df["PSR"] = df["market_cap"] / df["revenue"]
-    df["EV_EBITDA"] = ev_pos / df["ebitda"]
+    df["EV_EBITDA"] = ev_pos / df["ebitda"].where(df["ebitda"] > 0)
     df["DividendYield"] = df["div_ttm"] / df["price"] * 100
     df["FCFYield"] = df["fcf"] / df["market_cap"] * 100
 
@@ -358,6 +370,8 @@ def _derive_ratios(rows):
 
     for col in METRICS:
         df[col] = df[col].replace([np.inf, -np.inf], np.nan)
+    if not price_usable:
+        df[PRICE_METRICS] = np.nan
 
     return df
 
@@ -366,23 +380,22 @@ def _parse_ts(s):
     return datetime.fromisoformat(s) if s else None
 
 
-def _fetch_company_name(t):
-    """Yahoo Finance에서 회사명(longName/shortName)을 가져온다. 실패하면 None."""
+def _fetch_info(t):
+    """Yahoo Finance의 종목 정보(회사명·통화·주식수). 실패하면 빈 dict."""
     try:
         with upstream.yahoo(t.ticker):
-            info = t.info
+            return t.info or {}
     except Exception:
-        return None
-    if not info:
-        return None
-    return info.get("longName") or info.get("shortName")
+        return {}
 
 
 def get_ratio_history(ticker_symbol, years=3, force_refresh=False):
     """DB 캐시를 우선 사용하고, 캐시가 없거나 TTL이 지난 부분만 Yahoo Finance(yfinance)에서 새로 받아온다.
 
-    Returns: (DataFrame, cache_info dict, company_name) — cache_info는 {"annual": ..., "ttm": ...}
-    각 값은 "cache" | "fetched" | "cache(stale)" 중 하나. company_name은 없으면 None.
+    Returns: (DataFrame, cache_info dict, company_name, price_note)
+    - cache_info: {"annual": ..., "ttm": ...}. 각 값은 "cache" | "fetched" | "cache(stale)" 중 하나.
+    - company_name: 없으면 None.
+    - price_note: 주가 기반 지표를 비운 이유(basis.py). 비우지 않았으면 None.
     """
     ticker_symbol = ticker_symbol.strip().upper()
     now = _now()
@@ -395,12 +408,14 @@ def get_ratio_history(ticker_symbol, years=3, force_refresh=False):
 
     need_annual = force_refresh or annual_at is None or (now - annual_at) > ANNUAL_TTL or schema_outdated
     need_ttm = force_refresh or ttm_at is None or (now - ttm_at) > TTM_TTL or schema_outdated
-    need_name = not company_name
+    price_note = meta["price_note"]
+    # 액면분할·ADR 비율 변경을 따라가도록 종목 정보도 TTM과 같은 주기로 다시 본다
+    need_info = need_ttm or not company_name or price_note is None
 
     existing_rows = db.fetch_snapshots(ticker_symbol)
     cache_info = {"annual": "cache", "ttm": "cache"}
 
-    if need_annual or need_ttm or need_name:
+    if need_annual or need_ttm or need_info:
         t = yf.Ticker(ticker_symbol)
 
         if need_annual or need_ttm:
@@ -410,45 +425,45 @@ def get_ratio_history(ticker_symbol, years=3, force_refresh=False):
                 # (고배당주는 -20%대), 그 결과 PER 등이 과거일수록 싸게 보이는 가짜 추세가 생긴다.
                 # Yahoo의 주식수도 분할 기준으로 재작성되므로 이 조합이 정합적이다.
                 with upstream.yahoo(ticker_symbol):
-                    hist = t.history(period=f"{years + 2}y", auto_adjust=False)
-                if hist.empty:
-                    raise ValueError(f"'{ticker_symbol}' 가격 데이터를 가져올 수 없습니다. 티커를 확인하세요.")
+                    hist = upstream.history(t, period=f"{years + 2}y", auto_adjust=False)
+                    if hist.empty:
+                        raise ValueError(f"'{ticker_symbol}' 가격 데이터를 가져올 수 없습니다. 티커를 확인하세요.")
 
-                prices = hist["Close"]
-                prices.index = [_to_naive(d) for d in prices.index]
+                    prices = hist["Close"]
+                    prices.index = [_to_naive(d) for d in prices.index]
 
-                dividends = t.dividends
-                if dividends is not None and not dividends.empty:
-                    dividends = dividends.copy()
-                    dividends.index = [_to_naive(d) for d in dividends.index]
+                    dividends = t.dividends
+                    if dividends is not None and not dividends.empty:
+                        dividends = dividends.copy()
+                        dividends.index = [_to_naive(d) for d in dividends.index]
 
-                fetched_at_str = now.isoformat()
+                    fetched_at_str = now.isoformat()
 
-                if need_annual:
-                    income, balance, cashflow = t.income_stmt, t.balance_sheet, t.cashflow
-                    if income is None or income.empty:
-                        raise ValueError(f"'{ticker_symbol}' 재무제표 데이터를 가져올 수 없습니다.")
-                    fiscal_dates = sorted(pd.Timestamp(c) for c in income.columns)
-                    for d in fiscal_dates:
-                        raw = _snapshot(d, income, balance, cashflow, prices, dividends)
-                        db.upsert_snapshot(ticker_symbol, d.strftime("%Y-%m-%d"), "annual", raw, fetched_at_str)
-                    db.touch_meta(ticker_symbol, annual_fetched_at=fetched_at_str, schema_version=db.SCHEMA_VERSION)
-                    cache_info["annual"] = "fetched"
+                    if need_annual:
+                        income, balance, cashflow = t.income_stmt, t.balance_sheet, t.cashflow
+                        if income is None or income.empty:
+                            raise ValueError(f"'{ticker_symbol}' 재무제표 데이터를 가져올 수 없습니다.")
+                        fiscal_dates = sorted(pd.Timestamp(c) for c in income.columns)
+                        for d in fiscal_dates:
+                            raw = _snapshot(d, income, balance, cashflow, prices, dividends)
+                            db.upsert_snapshot(ticker_symbol, d.strftime("%Y-%m-%d"), "annual", raw, fetched_at_str)
+                        db.touch_meta(ticker_symbol, annual_fetched_at=fetched_at_str, schema_version=db.SCHEMA_VERSION)
+                        cache_info["annual"] = "fetched"
 
-                if need_ttm:
-                    q_income = t.quarterly_income_stmt
-                    q_balance = t.quarterly_balance_sheet
-                    q_cashflow = t.quarterly_cashflow
-                    # 연간 결산일과 겹치는 TTM은 만들지 않는다 (감사받은 연간 수치를 정본으로 둠)
-                    annual_dates = {
-                        r["date"] for r in db.fetch_snapshots(ticker_symbol) if r["kind"] == "annual"
-                    }
-                    for ttm in _ttm_snapshots(
-                        q_income, q_balance, q_cashflow, prices, dividends, skip_dates=annual_dates
-                    ):
-                        db.upsert_snapshot(ticker_symbol, ttm["date"].strftime("%Y-%m-%d"), "ttm", ttm, fetched_at_str)
-                    db.touch_meta(ticker_symbol, ttm_fetched_at=fetched_at_str, schema_version=db.SCHEMA_VERSION)
-                    cache_info["ttm"] = "fetched"
+                    if need_ttm:
+                        q_income = t.quarterly_income_stmt
+                        q_balance = t.quarterly_balance_sheet
+                        q_cashflow = t.quarterly_cashflow
+                        # 연간 결산일과 겹치는 TTM은 만들지 않는다 (감사받은 연간 수치를 정본으로 둠)
+                        annual_dates = {
+                            r["date"] for r in db.fetch_snapshots(ticker_symbol) if r["kind"] == "annual"
+                        }
+                        for ttm in _ttm_snapshots(
+                            q_income, q_balance, q_cashflow, prices, dividends, skip_dates=annual_dates
+                        ):
+                            db.upsert_snapshot(ticker_symbol, ttm["date"].strftime("%Y-%m-%d"), "ttm", ttm, fetched_at_str)
+                        db.touch_meta(ticker_symbol, ttm_fetched_at=fetched_at_str, schema_version=db.SCHEMA_VERSION)
+                        cache_info["ttm"] = "fetched"
 
             except Exception:
                 if not existing_rows:
@@ -456,11 +471,13 @@ def get_ratio_history(ticker_symbol, years=3, force_refresh=False):
                 # Yahoo Finance 호출 실패(네트워크 등) -> 캐시된 값으로 폴백
                 cache_info = {"annual": "cache(stale)", "ttm": "cache(stale)"}
 
-        if need_name:
-            fetched_name = _fetch_company_name(t)
-            if fetched_name:
-                company_name = fetched_name
-                db.touch_meta(ticker_symbol, company_name=company_name)
+        if need_info:
+            info = _fetch_info(t)
+            if info:
+                company_name = company_name or info.get("longName") or info.get("shortName")
+                shares = [r["shares"] for r in db.fetch_snapshots(ticker_symbol) if r["shares"]]
+                price_note = basis.price_note(info, shares[-1] if shares else None)
+                db.touch_meta(ticker_symbol, company_name=company_name, price_note=price_note)
 
     all_cached = db.fetch_snapshots(ticker_symbol)
     if not all_cached:
@@ -470,12 +487,12 @@ def get_ratio_history(ticker_symbol, years=3, force_refresh=False):
         {**{c: r[c] for c in db.RAW_COLUMNS}, "date": pd.Timestamp(r["date"])}
         for r in all_cached
     ]
-    df = _derive_ratios(rows)
+    df = _derive_ratios(rows, price_usable=not price_note)
 
     cutoff = pd.Timestamp.now().normalize() - pd.DateOffset(years=years)
     df = df[df["date"] >= cutoff].reset_index(drop=True)
 
-    return df, cache_info, company_name
+    return df, cache_info, company_name, price_note or None
 
 
 def _now():
@@ -484,7 +501,7 @@ def _now():
 
 def compute_ratios(ticker_symbol, years=3):
     """캐시 정보 없이 DataFrame만 필요할 때 쓰는 얇은 wrapper (CLI 등)."""
-    df, _, _ = get_ratio_history(ticker_symbol, years=years)
+    df, *_ = get_ratio_history(ticker_symbol, years=years)
     return df
 
 
@@ -495,8 +512,10 @@ if __name__ == "__main__":
 
     query = sys.argv[1] if len(sys.argv) > 1 else "AAPL"
     ticker, display = tickers.resolve(query)
-    result, info, company_name = get_ratio_history(ticker)
+    result, info, company_name, price_note = get_ratio_history(ticker)
     pd.set_option("display.width", 160)
     print(f"{query} -> {ticker} ({display or company_name})")
     print(f"cache_info: {info}")
+    if price_note:
+        print(price_note)
     print(result[["date", "price"] + METRICS])

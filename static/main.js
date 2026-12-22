@@ -18,6 +18,7 @@ const form = document.getElementById("ticker-form");
 const input = document.getElementById("ticker-input");
 const companyNameEl = document.getElementById("company-name");
 const statusEl = document.getElementById("status");
+const ratioNoticeEl = document.getElementById("ratio-notice");
 const chartsEl = document.getElementById("charts");
 const tableSection = document.getElementById("table-section");
 const tableEl = document.getElementById("data-table");
@@ -38,26 +39,34 @@ form.addEventListener("submit", (e) => {
   }
 });
 
+let ratioRequestId = 0; // 빠르게 연속 조회할 때 늦게 온 이전 응답이 덮어쓰지 않도록
+
 async function loadTicker(ticker) {
+  const reqId = ++ratioRequestId;
   setStatus(`"${ticker}" 데이터를 불러오는 중...`, false);
   companyNameEl.hidden = true;
   chartsEl.hidden = true;
   tableSection.hidden = true;
+  ratioNoticeEl.hidden = true;
 
   try {
     const res = await fetch(`/api/ratios/${encodeURIComponent(ticker)}`);
     const data = await res.json();
+    if (reqId !== ratioRequestId) return;
     if (!res.ok) throw new Error(data.error || "데이터를 불러오지 못했습니다.");
 
     companyNameEl.textContent = data.display || data.ticker;
     companyNameEl.hidden = false;
 
     setStatus(describeCacheInfo(data.cache_info), false);
+    ratioNoticeEl.textContent = data.notice || "";
+    ratioNoticeEl.hidden = !data.notice;
     renderCharts(data);
     renderTable(data);
     chartsEl.hidden = false;
     tableSection.hidden = false;
   } catch (err) {
+    if (reqId !== ratioRequestId) return;
     setStatus(err.message, true);
   }
 }
@@ -83,9 +92,10 @@ async function loadFinancials(ticker) {
     document.getElementById("fin-unit-quarterly").textContent = `(단위: ${unit.label})`;
     renderFinTable(document.getElementById("fin-annual"), data.metrics, data.annual, unit);
     renderFinTable(document.getElementById("fin-quarterly"), data.metrics, data.quarterly, unit);
-    document.getElementById("fin-source").textContent = data.data_source
+    const source = data.data_source
       ? `출처: ${data.data_source} 재무제표${data.data_source.startsWith("OpenDART") ? " (최근 10년)" : ""}`
       : "";
+    document.getElementById("fin-source").textContent = [source, data.notice].filter(Boolean).join(" · ");
     setFinStatus("", false);
     finSection.hidden = false;
   } catch (err) {

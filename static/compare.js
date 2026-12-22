@@ -66,7 +66,10 @@ function setCompareStatus(message, isError) {
   compareStatus.className = "status" + (isError ? " error" : "");
 }
 
+let compareRequestId = 0; // 기간 버튼을 연달아 누를 때 늦게 온 이전 응답이 덮어쓰지 않도록
+
 async function loadCompare(list, from, to) {
+  const reqId = ++compareRequestId;
   setCompareStatus(`${list.length}개 종목의 주가를 불러오는 중...`, false);
   compareResult.hidden = true;
 
@@ -74,6 +77,7 @@ async function loadCompare(list, from, to) {
   try {
     const res = await fetch(`/api/compare?${qs}`);
     const data = await res.json();
+    if (reqId !== compareRequestId) return;
     if (!res.ok) throw new Error(data.error || "주가를 불러오지 못했습니다.");
 
     renderCompare(data);
@@ -83,6 +87,7 @@ async function loadCompare(list, from, to) {
     if (data.warnings && data.warnings.length) notes.push(data.warnings.join(" "));
     setCompareStatus(notes.join(" · "), false);
   } catch (err) {
+    if (reqId !== compareRequestId) return;
     setCompareStatus(err.message, true);
   }
 }

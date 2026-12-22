@@ -15,10 +15,17 @@ from contextlib import contextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pandas as pd
 from flask import g, has_request_context
-from yfinance.exceptions import YFRateLimitError
+from yfinance.config import YfConfig
+from yfinance.exceptions import YFRateLimitError, YFTickerMissingError
 
 import db
+
+# yfinance는 기본적으로 요청 제한·네트워크 오류를 숨기고 빈 표를 준다. 그러면 실패를 '데이터 없음'으로
+# 알고 캐시의 정상 값을 빈 값으로 덮어쓰게 되므로 오류를 그대로 받는다.
+# (재무제표가 원래 없는 ETF 등은 이 설정에서도 오류가 아니라 빈 표로 온다.)
+YfConfig.debug.hide_exceptions = False
 
 YAHOO_PAUSE_SEC = 30 * 60
 DART_DAILY_CAP = 15000
@@ -72,6 +79,18 @@ def yahoo(ticker):
             check_yahoo()
         except UpstreamPaused as paused:
             raise paused from e
+
+
+def history(t, **kwargs):
+    """t.history(). 없는 종목이거나 그 기간에 시세가 없으면 오류 대신 빈 DataFrame."""
+    try:
+        return t.history(**kwargs)
+    except YFTickerMissingError:
+        return pd.DataFrame()
+    except Exception as e:
+        if getattr(getattr(e, "response", None), "status_code", None) == 404:
+            return pd.DataFrame()
+        raise
 
 
 # ---------- OpenDART ----------

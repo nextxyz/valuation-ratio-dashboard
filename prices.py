@@ -67,7 +67,7 @@ def fetch_close(yf_ticker, start, end, need_name=True):
     t = yf.Ticker(yf_ticker)
     # yfinance의 end는 exclusive -> to 당일을 포함시키려면 하루 더한다.
     with upstream.yahoo(yf_ticker):
-        hist = t.history(start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(), auto_adjust=True)
+        hist = upstream.history(t, start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(), auto_adjust=True)
 
     if hist is None or hist.empty or "Close" not in hist:
         series = pd.Series(dtype="float64")
