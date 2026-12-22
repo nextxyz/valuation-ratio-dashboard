@@ -143,6 +143,22 @@ def init_db():
                 PRIMARY KEY (day, visitor)
             )
         """)
+        # 관리자 모니터링용 접속 로그. ts는 UTC ISO(초 단위)라 문자열 비교로 기간을 자를 수 있다.
+        # kind: page(페이지 접속) / js(페이지의 JS 실행 신호) / ratios(지표 조회) / compare(수익률 비교)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS access_log (
+                id INTEGER PRIMARY KEY,
+                ts TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                visitor TEXT,
+                ip TEXT NOT NULL,
+                country TEXT NOT NULL,
+                user_agent TEXT NOT NULL,
+                query TEXT,
+                status INTEGER
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_access_log_ts ON access_log(ts)")
         conn.commit()
     finally:
         conn.close()
@@ -232,6 +248,17 @@ def set_kv(key, value):
             (key, value),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def get_or_create_kv(key, default):
+    """key의 값을 돌려준다. 없으면 default를 저장하고 그 값을 돌려준다."""
+    conn = get_connection()
+    try:
+        conn.execute("INSERT OR IGNORE INTO kv_meta (key, value) VALUES (?, ?)", (key, default))
+        conn.commit()
+        return conn.execute("SELECT value FROM kv_meta WHERE key = ?", (key,)).fetchone()["value"]
     finally:
         conn.close()
 
@@ -467,6 +494,40 @@ def visit_stats(day):
             (day,),
         ).fetchone()
         return row["visitors"], row["hits"]
+    finally:
+        conn.close()
+
+
+def add_access_log(ts, kind, visitor, ip, country, user_agent, query, status):
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO access_log (ts, kind, visitor, ip, country, user_agent, query, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (ts, kind, visitor, ip, country, user_agent, query, status),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def get_access_log(since, limit):
+    """since(UTC ISO) 이후의 로그를 최신순으로."""
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM access_log WHERE ts >= ? ORDER BY id DESC LIMIT ?", (since, limit)
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+def prune_access_log(before):
+    conn = get_connection()
+    try:
+        conn.execute("DELETE FROM access_log WHERE ts < ?", (before,))
+        conn.commit()
     finally:
         conn.close()
 

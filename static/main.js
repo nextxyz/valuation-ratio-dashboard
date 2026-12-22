@@ -346,3 +346,6 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     });
   });
 });
+
+// JS가 실행된 브라우저라는 신호. 접속 로그에서 HTML만 긁어가는 봇과 구분하는 데 쓴다.
+if (!navigator.webdriver) fetch("/api/hello", { method: "POST" }).catch(() => {});

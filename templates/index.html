@@ -17,6 +17,9 @@
         <button id="tab-btn-compare" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-compare" data-panel="compare">
           수익률 비교
         </button>
+        <button id="tab-btn-admin" class="tab-btn" role="tab" aria-selected="false" aria-controls="panel-admin" data-panel="admin">
+          관리자
+        </button>
       </nav>
       {% if visitors_today %}
       <span class="visitor-count" title="오늘 방문자 수 (KST 기준, 브라우저별 1회)">오늘 {{ visitors_today }}명</span>
@@ -119,9 +122,54 @@
         </section>
       </section>
     </section>
+
+    <!-- 탭 3: 관리자 모니터링. 내용은 로그인 후 /api/admin/activity로만 받는다 -->
+    <section id="panel-admin" class="panel" role="tabpanel" aria-labelledby="tab-btn-admin" hidden>
+      <form id="admin-login" class="toolbar" hidden>
+        <input type="text" name="username" value="admin" autocomplete="username" hidden />
+        <input id="admin-password" type="password" placeholder="관리자 비밀번호" aria-label="관리자 비밀번호" autocomplete="current-password" required />
+        <button type="submit">로그인</button>
+      </form>
+
+      <p id="admin-status" class="status" role="status" hidden></p>
+
+      <section id="admin-content" hidden>
+        <div class="quick-ranges admin-controls">
+          <button type="button" data-days="1" aria-pressed="true">오늘</button>
+          <button type="button" data-days="7" aria-pressed="false">7일</button>
+          <button type="button" data-days="30" aria-pressed="false">30일</button>
+          <button type="button" data-days="90" aria-pressed="false">90일</button>
+          <label><input id="admin-hide-bots" type="checkbox" /> 봇 의심 숨기기</label>
+          <span class="admin-spacer"></span>
+          <button type="button" id="admin-refresh">새로고침</button>
+          <button type="button" id="admin-logout">로그아웃</button>
+        </div>
+
+        <p id="admin-summary" class="status"></p>
+
+        <section class="table-section">
+          <h2>방문자</h2>
+          <div class="table-wrap">
+            <table id="admin-visitors" class="admin-table"></table>
+          </div>
+          <p class="table-footnote">
+            페이지의 스크립트를 실행했거나 종목을 조회한 브라우저를 사용자로 봅니다. HTML만 받아 간 접속은 봇 의심으로 표시합니다.
+            브라우저를 그대로 흉내 내는 봇은 사용자로 보일 수 있습니다.
+          </p>
+        </section>
+
+        <section class="table-section">
+          <h2>접속·조회 로그 <span class="unit-note">최근 500건, 한국 시각</span></h2>
+          <div class="table-wrap">
+            <table id="admin-events" class="admin-table"></table>
+          </div>
+        </section>
+      </section>
+    </section>
   </main>
 
   <script src="{{ static_url('main.js') }}"></script>
   <script src="{{ static_url('compare.js') }}"></script>
+  <script src="{{ static_url('admin.js') }}"></script>
 </body>
 </html>

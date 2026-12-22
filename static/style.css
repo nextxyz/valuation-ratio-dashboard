@@ -75,6 +75,7 @@ body {
 
 .topbar-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 16px;
 }
@@ -525,4 +526,59 @@ td.pos {
 
 td.neg {
   color: var(--danger);
+}
+
+/* ---------- 탭 3: 관리자 ---------- */
+
+/* .toolbar의 display: flex가 hidden 속성을 덮어쓰지 않게 한다 */
+.toolbar[hidden] {
+  display: none;
+}
+
+.admin-controls {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.admin-controls label {
+  margin-left: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.admin-controls button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.admin-spacer {
+  flex: 1;
+}
+
+.admin-table {
+  font-variant-numeric: tabular-nums;
+}
+
+.admin-table th,
+.admin-table td {
+  text-align: left;
+  vertical-align: top;
+}
+
+.admin-table td.num {
+  text-align: right;
+}
+
+.admin-table td.wrap {
+  min-width: 140px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.verdict-human {
+  font-weight: 600;
+}
+
+.verdict-bot {
+  color: var(--text-muted);
 }

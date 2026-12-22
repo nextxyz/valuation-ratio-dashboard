@@ -1,43 +1,26 @@
 import math
 import os
-import re
 import uuid
 from datetime import datetime, timezone
-from zoneinfo import ZoneInfo
 
-from flask import Flask, jsonify, make_response, render_template, request, url_for
+from flask import Flask, g, jsonify, make_response, render_template, request, url_for
 
 import db
 import financials
+import monitor
 import prices
 import tickers
+from monitor import KST, VISITOR_COOKIE
 from ratios import METRICS, get_ratio_history
 
 app = Flask(__name__)
+monitor.init_app(app)  # .env는 위 financials -> dart import에서 이미 읽혔다
 
-# 방문 집계: 서버가 어느 타임존에 있든 "오늘"은 KST 기준으로 센다.
-KST = ZoneInfo("Asia/Seoul")
-VISITOR_COOKIE = "vid"
 VISITOR_COOKIE_MAX_AGE = 60 * 60 * 24 * 730  # 2년
-
-# 쿠키로 들어온 값은 우리가 발급한 형식(uuid4 hex)일 때만 신뢰한다.
-# 검증 없이 그대로 쓰면 아무 문자열이나 보내 visits 테이블을 부풀릴 수 있다.
-_VISITOR_RE = re.compile(r"^[0-9a-f]{32}$")
-
-_BOT_RE = re.compile(
-    r"bot|crawl|spider|slurp|curl|wget|python-requests|httpx|okhttp|java/|go-http|"
-    r"headless|phantom|puppeteer|playwright|lighthouse|monitor|uptime|pingdom|scan|"
-    r"facebookexternalhit|preview|fetcher|feed",
-    re.I,
-)
-
-
-def _is_bot(user_agent):
-    # UA가 아예 없는 요청도 사람이 브라우저로 들어온 경우는 아니다.
-    return not user_agent or bool(_BOT_RE.search(user_agent))
 
 
 def _kst_today():
+    # 서버가 어느 타임존에 있든 "오늘"은 KST 기준으로 센다.
     return datetime.now(KST).strftime("%Y-%m-%d")
 
 
@@ -74,12 +57,13 @@ def index():
     집계는 이 라우트에서만 한다(정적 파일·API 호출은 세지 않는다). 쿠키 하나로
     사람을 구분하므로 같은 브라우저로 여러 번 들어와도 순방문자는 1명이다.
     """
-    visitor = request.cookies.get(VISITOR_COOKIE)
-    is_new_visitor = not visitor or not _VISITOR_RE.match(visitor)
+    visitor = monitor.cookie_visitor()
+    is_new_visitor = visitor is None
     if is_new_visitor:
         visitor = uuid.uuid4().hex
 
-    counted = not _is_bot(request.headers.get("User-Agent", ""))
+    counted = not monitor.is_bot(request.headers.get("User-Agent", ""))
+    g.visitor = visitor if counted else None  # 접속 로그(monitor.py)가 쓴다
     visitors_today = None
     if counted:
         day = _kst_today()
